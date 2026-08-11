@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Miami daily high temperatures for 2026 plotted live against the last four years, with today's reading, average, and record for the date.">
+  <meta name="theme-color" content="#f7f7f5">
+  <title>Miami Temperature Comparison Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #f7f7f5;
+      color: #3f4244;
+      margin: 0;
+      padding: 2rem 1rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .container {
+      width: 100%;
+      max-width: 1000px;
+      background: #ffffff;
+      padding: clamp(1.25rem, 4vw, 2rem);
+      border-radius: 12px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+      box-sizing: border-box;
+    }
+    h1 {
+      margin-top: 0;
+      font-size: clamp(1.3rem, 4vw, 1.75rem);
+      color: #3f4244;
+    }
+    p.subtitle {
+      color: #6c757d;
+      font-size: 0.95rem;
+      margin-top: -0.25rem;
+    }
+    #loading {
+      font-weight: 600;
+      color: #8a937f;
+    }
+    #error {
+      display: none;
+      font-weight: 600;
+      color: #b3261e;
+      background: #fdecea;
+      border-radius: 8px;
+      padding: 0.75rem 1rem;
+      margin-bottom: 1rem;
+    }
+    #error button {
+      margin-left: 0.75rem;
+      border: 1px solid #b3261e;
+      background: transparent;
+      color: #b3261e;
+      border-radius: 6px;
+      padding: 0.2rem 0.6rem;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 0.75rem;
+      margin: 1.25rem 0;
+    }
+    .stat-card {
+      background: #f7f7f5;
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+    }
+    .stat-card .label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #8a8f93;
+    }
+    .stat-card .value {
+      font-size: 1.4rem;
+      font-weight: 700;
+      margin-top: 0.15rem;
+    }
+    .stat-card .value.up { color: #e63946; }
+    .stat-card .value.down { color: #2b6cb0; }
+    .chart-box {
+      position: relative;
+      height: 480px;
+      max-height: 60vh;
+      width: 100%;
+      margin-top: 1rem;
+    }
+    footer {
+      margin-top: 1rem;
+      font-size: 0.8rem;
+      color: #9aa0a6;
+      text-align: right;
+    }
+    footer a { color: inherit; }
+
+    @media (prefers-color-scheme: dark) {
+      body { background-color: #17181a; color: #e6e6e6; }
+      .container { background: #232427; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3); }
+      h1 { color: #e6e6e6; }
+      p.subtitle { color: #a2a8ad; }
+      .stat-card { background: #2d2f33; }
+      .stat-card .label { color: #9096a0; }
+      #error { background: #3a2323; color: #ff8a80; }
+      #error button { color: #ff8a80; border-color: #ff8a80; }
+      footer { color: #7a8085; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <h1>Miami Daily Max Temperature Comparison</h1>
+    <p class="subtitle">Overlaying 2022&ndash;2025 with live current-year updates (Source: Open-Meteo API).</p>
+
+    <div id="error">
+      Couldn't load weather data.
+      <button id="retryBtn" type="button">Retry</button>
+    </div>
+    <div id="loading">Loading live &amp; historical weather data...</div>
+
+    <div class="stats" id="stats" hidden>
+      <div class="stat-card">
+        <div class="label">Today's High</div>
+        <div class="value" id="statToday">&ndash;</div>
+      </div>
+      <div class="stat-card">
+        <div class="label">4-Yr Avg (this date)</div>
+        <div class="value" id="statAvg">&ndash;</div>
+      </div>
+      <div class="stat-card">
+        <div class="label">Vs. Average</div>
+        <div class="value" id="statDiff">&ndash;</div>
+      </div>
+      <div class="stat-card">
+        <div class="label">Record High (this date)</div>
+        <div class="value" id="statRecord">&ndash;</div>
+      </div>
+    </div>
+
+    <div class="chart-box">
+      <canvas id="tempChart"></canvas>
+    </div>
+
+    <footer id="lastUpdated"></footer>
+  </div>
+
+  <script>
+    const LATITUDE = 25.7617;   // Miami Coordinates
+    const LONGITUDE = -80.1918;
+
+    // Years to compare
+    const HISTORICAL_YEARS = [2022, 2023, 2024, 2025];
+    const CURRENT_YEAR = new Date().getFullYear();
+
+    // Color palette for past years vs current year
+    const PAST_COLORS = ['#d1d5db', '#9ca3af', '#6b7280', '#4b5563'];
+    const CURRENT_COLOR = '#e63946';
+
+    const HISTORICAL_CACHE_PREFIX = 'miamiTemp_v1_';
+    const CURRENT_CACHE_KEY = 'miamiTempCurrent_v1';
+    const CURRENT_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min, since this data is "live"
+
+    function isLeapYear(year) {
+      return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    }
+
+    // Day labels for a 366-day leap-year template (Jan 1 - Dec 31)
+    function generateDayLabels() {
+      const labels = [];
+      const dummyDate = new Date(2024, 0, 1); // 2024 is a leap year
+      for (let i = 0; i < 366; i++) {
+        labels.push(dummyDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+        dummyDate.setDate(dummyDate.getDate() + 1);
+      }
+      return labels;
+    }
+
+    // Non-leap years return 365 values with no Feb 29. Insert a null placeholder
+    // at index 59 so every dataset lines up against the shared 366-day label axis.
+    function alignToLeapTemplate(year, temps) {
+      if (isLeapYear(year)) return temps;
+      return [...temps.slice(0, 59), null, ...temps.slice(59)];
+    }
+
+    async function fetchJSON(url) {
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error(`Request failed (${res.status}) for ${url}`);
+      }
+      return res.json();
+    }
+
+    async function fetchHistoricalYear(year) {
+      const cacheKey = HISTORICAL_CACHE_PREFIX + year;
+      const cached = localStorage.getItem(cacheKey);
+      if (cached) {
+        try { return JSON.parse(cached); } catch (_) { /* fall through and refetch */ }
+      }
+      const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${LATITUDE}&longitude=${LONGITUDE}&start_date=${year}-01-01&end_date=${year}-12-31&daily=temperature_2m_max&temperature_unit=fahrenheit&timezone=America%2FNew_York`;
+      const data = await fetchJSON(url);
+      const temps = data.daily.temperature_2m_max;
+      try { localStorage.setItem(cacheKey, JSON.stringify(temps)); } catch (_) { /* storage full/unavailable, ignore */ }
+      return temps;
+    }
+
+    async function fetchCurrentYear() {
+      const cached = sessionStorage.getItem(CURRENT_CACHE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Date.now() - parsed.fetchedAt < CURRENT_CACHE_TTL_MS) {
+          return parsed.temps;
+        }
+      }
+      const today = new Date().toISOString().split('T')[0];
+      // The /v1/forecast endpoint only allows ~92 days of lookback via start_date,
+      // so it 400s once the year is more than 3 months old. The archive endpoint
+      // covers Jan 1 through today with no such window restriction.
+      const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${LATITUDE}&longitude=${LONGITUDE}&start_date=${CURRENT_YEAR}-01-01&end_date=${today}&daily=temperature_2m_max&temperature_unit=fahrenheit&timezone=America%2FNew_York`;
+      const data = await fetchJSON(url);
+      const temps = data.daily.temperature_2m_max;
+      sessionStorage.setItem(CURRENT_CACHE_KEY, JSON.stringify({ temps, fetchedAt: Date.now() }));
+      return temps;
+    }
+
+    function lastDefined(arr) {
+      for (let i = arr.length - 1; i >= 0; i--) {
+        if (arr[i] != null) return { value: arr[i], index: i };
+      }
+      return null;
+    }
+
+    function renderStats(labels, historicalAligned, currentTemps) {
+      const todayLabel = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      let todayIndex = labels.indexOf(todayLabel);
+      const latest = lastDefined(currentTemps);
+      if (todayIndex === -1 && latest) todayIndex = latest.index;
+
+      const historicalAtIndex = historicalAligned
+        .map(series => series[todayIndex])
+        .filter(v => v != null);
+
+      const avg = historicalAtIndex.length
+        ? historicalAtIndex.reduce((a, b) => a + b, 0) / historicalAtIndex.length
+        : null;
+      const record = historicalAtIndex.length ? Math.max(...historicalAtIndex) : null;
+      const todayHigh = (latest && latest.index === todayIndex) ? latest.value
+        : (currentTemps[todayIndex] != null ? currentTemps[todayIndex] : (latest ? latest.value : null));
+
+      document.getElementById('statToday').textContent = todayHigh != null ? `${Math.round(todayHigh)}°F` : '–';
+      document.getElementById('statAvg').textContent = avg != null ? `${avg.toFixed(1)}°F` : '–';
+      document.getElementById('statRecord').textContent = record != null ? `${Math.round(record)}°F` : '–';
+
+      const diffEl = document.getElementById('statDiff');
+      if (todayHigh != null && avg != null) {
+        const diff = todayHigh - avg;
+        diffEl.textContent = `${diff >= 0 ? '+' : ''}${diff.toFixed(1)}°F`;
+        diffEl.classList.toggle('up', diff > 0);
+        diffEl.classList.toggle('down', diff < 0);
+      } else {
+        diffEl.textContent = '–';
+      }
+
+      document.getElementById('stats').hidden = false;
+    }
+
+    async function loadData() {
+      const [historicalResults, currentTemps] = await Promise.all([
+        Promise.all(HISTORICAL_YEARS.map(fetchHistoricalYear)),
+        fetchCurrentYear()
+      ]);
+      const historicalAligned = historicalResults.map((temps, i) => alignToLeapTemplate(HISTORICAL_YEARS[i], temps));
+      return { historicalAligned, currentTemps };
+    }
+
+    async function initDashboard() {
+      const loadingEl = document.getElementById('loading');
+      const errorEl = document.getElementById('error');
+      errorEl.style.display = 'none';
+      loadingEl.style.display = 'block';
+      loadingEl.textContent = 'Loading live & historical weather data...';
+
+      try {
+        const labels = generateDayLabels();
+        const { historicalAligned, currentTemps } = await loadData();
+
+        const datasets = HISTORICAL_YEARS.map((year, i) => ({
+          label: `${year}`,
+          data: historicalAligned[i],
+          backgroundColor: PAST_COLORS[i % PAST_COLORS.length],
+          showLine: false,
+          pointRadius: 2,
+          pointHoverRadius: 4
+        }));
+
+        datasets.push({
+          label: `${CURRENT_YEAR} (Live Data)`,
+          data: currentTemps,
+          backgroundColor: CURRENT_COLOR,
+          showLine: false,
+          pointRadius: 3,
+          pointHoverRadius: 5
+        });
+
+        loadingEl.style.display = 'none';
+        renderStats(labels, historicalAligned, currentTemps);
+
+        const ctx = document.getElementById('tempChart').getContext('2d');
+        new Chart(ctx, {
+          type: 'line',
+          data: { labels, datasets },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
+              legend: { position: 'top' },
+              tooltip: {
+                callbacks: {
+                  label: (ctx) => ctx.raw == null ? undefined : `${ctx.dataset.label}: ${ctx.raw}°F`
+                }
+              }
+            },
+            scales: {
+              x: {
+                title: { display: true, text: 'Day of Year' },
+                ticks: { maxTicksLimit: 12 }
+              },
+              y: {
+                title: { display: true, text: 'Max Temp (°F)' }
+              }
+            }
+          }
+        });
+
+        document.getElementById('lastUpdated').textContent =
+          `Updated ${new Date().toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', month: 'short', day: 'numeric' })}`;
+
+      } catch (err) {
+        console.error(err);
+        loadingEl.style.display = 'none';
+        errorEl.style.display = 'block';
+      }
+    }
+
+    document.getElementById('retryBtn').addEventListener('click', initDashboard);
+    initDashboard();
+  </script>
+</body>
+</html>
